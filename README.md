@@ -15,6 +15,8 @@ Marketboard Tooltip is a Dalamud plugin that shows Universalis market-board pric
 4. Enter `/xlplugins`, search for **Marketboard Tooltip**, and click **Install**.
 5. Hover over a marketable item to see its prices at the bottom of the item tooltip.
 
+If you installed an earlier version, install Marketboard Tooltip again after updating the repository. Its new internal name avoids a Windows folder conflict with the separate Marketbuddy plugin. Dalamud treats it as a new plugin, so its enabled state and settings may need to be set again.
+
 If the expanded tooltip or its text cannot fit, or the game tooltip layout is unavailable, prices appear in a separate panel beside it instead.
 
 Enter `/marketbuddy` to toggle the price panel on or off. The existing command is retained from the plugin's previous name, Market Buddy. The choice is saved.
@@ -47,4 +49,4 @@ dotnet build MarketBuddy.csproj -c Release
 dotnet test MarketBuddy.Tests\MarketBuddy.Tests.csproj -c Release
 ```
 
-In the plugin installer, development plugins use the DLL at `bin\Release\MarketBuddy.dll`, not the ZIP in the `MarketBuddy` subfolder.
+In the plugin installer, development plugins use the DLL at `bin\Release\MarketboardTooltip.dll`, not the ZIP in the `MarketboardTooltip` subfolder.

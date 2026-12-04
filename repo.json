@@ -4,8 +4,8 @@
     "Name": "Marketboard Tooltip",
     "Description": "See Universalis prices for your home world, current world, North America, and Europe.",
     "Punchline": "Compare market prices while viewing an item.",
-    "InternalName": "MarketBuddy",
-    "AssemblyVersion": "0.1.3.0",
+    "InternalName": "MarketboardTooltip",
+    "AssemblyVersion": "0.1.4.0",
     "IconUrl": "https://raw.githubusercontent.com/BubbaCodes/MarketBuddy/main/icon.png",
     "RepoUrl": "https://github.com/BubbaCodes/MarketBuddy",
     "ApplicableVersion": "any",
@@ -13,8 +13,8 @@
     "DalamudApiLevel": 15,
     "IsHide": false,
     "IsTestingExclusive": false,
-    "DownloadLinkInstall": "https://github.com/BubbaCodes/MarketBuddy/releases/latest/download/MarketBuddy.zip",
-    "DownloadLinkTesting": "https://github.com/BubbaCodes/MarketBuddy/releases/latest/download/MarketBuddy.zip",
-    "DownloadLinkUpdate": "https://github.com/BubbaCodes/MarketBuddy/releases/latest/download/MarketBuddy.zip"
+    "DownloadLinkInstall": "https://github.com/BubbaCodes/MarketBuddy/releases/download/v0.1.4/MarketboardTooltip.zip",
+    "DownloadLinkTesting": "https://github.com/BubbaCodes/MarketBuddy/releases/download/v0.1.4/MarketboardTooltip.zip",
+    "DownloadLinkUpdate": "https://github.com/BubbaCodes/MarketBuddy/releases/download/v0.1.4/MarketboardTooltip.zip"
   }
 ]

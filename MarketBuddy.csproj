@@ -1,6 +1,8 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.1.3</Version>
+    <Version>0.1.4</Version>
+    <AssemblyName>MarketboardTooltip</AssemblyName>
+    <RootNamespace>MarketBuddy</RootNamespace>
     <Author>BubbaCodes</Author>
     <Name>Marketboard Tooltip</Name>
     <IconUrl>https://raw.githubusercontent.com/BubbaCodes/MarketBuddy/main/icon.png</IconUrl>
