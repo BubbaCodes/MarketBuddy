@@ -1,6 +1,8 @@
 using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Game.Addon.Lifecycle;
+using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Game.Command;
 using Dalamud.Interface.Utility;
 using Dalamud.IoC;
@@ -19,9 +21,17 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] private static IDataManager Data { get; set; } = null!;
     [PluginService] private static IChatGui Chat { get; set; } = null!;
     [PluginService] private static IPluginLog Log { get; set; } = null!;
+    [PluginService] private static IAddonLifecycle Addons { get; set; } = null!;
+    [PluginService] private static IFramework Framework { get; set; } = null!;
 
     private readonly Configuration config;
     private readonly MarketClient market;
+    private readonly ItemTooltipPrices tooltipPrices = new(message => Log.Warning(message));
+    private sealed record Fallback(ulong Hovered, string Text);
+    private volatile Fallback? fallback;
+    private string? lastFailedText;
+    private string? lastTooltipError;
+    private DateTime retryNativeAt;
 
     public Plugin()
     {
@@ -29,8 +39,11 @@ public sealed class Plugin : IDalamudPlugin
         market = new MarketClient(ex => Log.Warning(ex, "Universalis lookup failed"));
         Commands.AddHandler("/marketbuddy", new CommandInfo((_, _) => Toggle())
         {
-            HelpMessage = "Toggle Market Buddy item tooltip prices.",
+            HelpMessage = "Toggle Marketboard Tooltip item prices.",
         });
+        Addons.RegisterListener(AddonEvent.PreRequestedUpdate, "ItemDetail", BeforeTooltipUpdate);
+        Addons.RegisterListener(AddonEvent.PreFinalize, "ItemDetail", BeforeTooltipFinalize);
+        Framework.Update += UpdateTooltip;
         Interface.UiBuilder.Draw += Draw;
     }
 
@@ -38,12 +51,10 @@ public sealed class Plugin : IDalamudPlugin
     {
         config.Enabled = !config.Enabled;
         Interface.SavePluginConfig(config);
-        if (!config.Enabled)
-            market.Stop();
-        Chat.Print($"[Market Buddy] Tooltip prices {(config.Enabled ? "enabled" : "disabled")}.");
+        Chat.Print($"[Marketboard Tooltip] Tooltip prices {(config.Enabled ? "enabled" : "disabled")}.");
     }
 
-    private void Draw()
+    private void UpdateTooltip(IFramework framework)
     {
         var tooltip = GameGui.GetAddonByName("ItemDetail");
         var hovered = GameGui.HoveredItem;
@@ -52,6 +63,8 @@ public sealed class Plugin : IDalamudPlugin
             hovered == 0 || hovered >= 2_000_000 || player == null)
         {
             market.Stop();
+            tooltipPrices.Clear();
+            fallback = null;
             return;
         }
 
@@ -60,6 +73,8 @@ public sealed class Plugin : IDalamudPlugin
             itemRow.IsUntradable || itemRow.ItemSearchCategory.RowId == 0)
         {
             market.Stop();
+            tooltipPrices.Clear();
+            fallback = null;
             return;
         }
 
@@ -68,11 +83,13 @@ public sealed class Plugin : IDalamudPlugin
         if (home == 0 || current == 0 || !player.CurrentWorld.IsValid || !player.HomeWorld.IsValid)
         {
             market.Stop();
+            tooltipPrices.Clear();
+            fallback = null;
             return;
         }
         market.Select(item, home, current);
         var homeResult = market.Get(item, home);
-        var currentResult = market.Get(item, current);
+        var currentResult = market.Get(item, current, true);
         var dc = player.CurrentWorld.Value.DataCenter;
         var dcName = dc.IsValid ? dc.Value.Name.ToString() : "Current data center";
         var region = dc.IsValid ? dc.Value.Region.RowId switch
@@ -85,14 +102,42 @@ public sealed class Plugin : IDalamudPlugin
         } : "Current region";
         var lines = new[]
         {
-            "Market Buddy  |  gil per item",
-            $"Home ({player.HomeWorld.Value.Name}): {Describe(homeResult, p => p.World)}",
-            $"Current ({player.CurrentWorld.Value.Name}): {Describe(currentResult, p => p.World)}",
-            $"{dcName}: {Describe(currentResult, p => p.DataCenter)}",
-            $"{region}: {Describe(currentResult, p => p.Region)}",
-            "Universalis community data; prices may be stale.",
+            "Marketboard Tooltip | price per item",
+            Section($"Home: {player.HomeWorld.Value.Name}", homeResult, p => p.World),
+            Section($"Current: {player.CurrentWorld.Value.Name}", currentResult, p => p.World),
+            Section($"Data center: {dcName}", currentResult, p => p.DataCenter),
+            Section($"Region: {region}", currentResult, p => p.Region),
+            "Universalis data may be stale.",
         };
         var text = string.Join("\n", lines);
+        if (lastFailedText == text && DateTime.UtcNow < retryNativeAt)
+        {
+            fallback = new Fallback(hovered, text);
+            return;
+        }
+        if (tooltipPrices.TryShow(tooltip.Address, text, out var error))
+        {
+            lastFailedText = null;
+            lastTooltipError = null;
+            fallback = null;
+            return;
+        }
+        if (lastTooltipError != error)
+            Log.Warning("Using adjacent market panel: {Reason}", error ?? "Unknown tooltip error.");
+        lastTooltipError = error;
+        lastFailedText = text;
+        retryNativeAt = DateTime.UtcNow.AddSeconds(2);
+        fallback = new Fallback(hovered, text);
+    }
+
+    private void Draw()
+    {
+        var panel = fallback;
+        var tooltip = GameGui.GetAddonByName("ItemDetail");
+        if (panel == null || !config.Enabled || GameGui.GameUiHidden || tooltip.IsNull ||
+            !tooltip.IsVisible || GameGui.HoveredItem != panel.Hovered)
+            return;
+        var text = panel.Text;
         var size = ImGui.CalcTextSize(text) + ImGui.GetStyle().WindowPadding * 2;
         var viewport = ImGui.GetMainViewport();
         var left = viewport.WorkPos.X;
@@ -120,18 +165,23 @@ public sealed class Plugin : IDalamudPlugin
                     ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoSavedSettings |
                     ImGuiWindowFlags.NoInputs | ImGuiWindowFlags.NoFocusOnAppearing |
                     ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoDocking;
-        if (ImGui.Begin("Market Buddy###MarketBuddyTooltip", flags))
+        if (ImGui.Begin("Marketboard Tooltip###MarketBuddyTooltip", flags))
             ImGui.TextUnformatted(text);
         ImGui.End();
     }
 
-    private static string Describe(MarketResult? result, Func<MarketPrices, Listing?> select)
+    private static string Section(string title, MarketResult? result, Func<MarketPrices, QualityPrices> select)
     {
         if (result == null)
-            return "Loading...";
+            return $"{title}\n  Loading...";
         if (result.Error != null)
-            return result.Error;
-        var listing = select(result.Prices!);
+            return $"{title}\n  {result.Error}";
+        var prices = select(result.Prices!);
+        return $"{title}\n  NQ: {Describe(prices.Nq)}\n  HQ: {Describe(prices.Hq)}";
+    }
+
+    private static string Describe(Listing? listing)
+    {
         if (listing == null)
             return "No listing reported";
         var world = listing.WorldId == 0 ? "world unknown" :
@@ -139,7 +189,9 @@ public sealed class Plugin : IDalamudPlugin
                 ? row.Name.ToString()
                 : $"world #{listing.WorldId}";
         var age = listing.UpdatedAt is { } updated ? Age(updated) : "age unknown";
-        return $"{listing.Price:N0} ({(listing.HighQuality ? "HQ" : "NQ")}, {world}, {age})";
+        var quantity = listing.Quantity is { } count ? count.ToString("N0") :
+            listing.QuantityError == null ? "unknown" : $"unknown: {listing.QuantityError}";
+        return $"{listing.Price:N0} gil | stack {quantity} | {world} | {age}";
     }
 
     private static string Age(DateTimeOffset updated)
@@ -159,7 +211,22 @@ public sealed class Plugin : IDalamudPlugin
     public void Dispose()
     {
         Interface.UiBuilder.Draw -= Draw;
+        Framework.RunOnFrameworkThread(() =>
+        {
+            Framework.Update -= UpdateTooltip;
+            Addons.UnregisterListener(BeforeTooltipUpdate);
+            Addons.UnregisterListener(BeforeTooltipFinalize);
+            tooltipPrices.Dispose();
+        }).GetAwaiter().GetResult();
         Commands.RemoveHandler("/marketbuddy");
         market.Dispose();
+    }
+
+    private void BeforeTooltipUpdate(AddonEvent type, AddonArgs args) => tooltipPrices.Restore(args.Addon.Address);
+
+    private void BeforeTooltipFinalize(AddonEvent type, AddonArgs args)
+    {
+        fallback = null;
+        tooltipPrices.Remove(args.Addon.Address);
     }
 }

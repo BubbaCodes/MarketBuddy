@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Net.Http;
 using System.Net;
 using System.Text.Json;
@@ -9,37 +10,43 @@ using System.Threading.Tasks;
 namespace MarketBuddy;
 
 internal readonly record struct MarketKey(uint Item, uint World);
-internal sealed record MarketResult(MarketPrices? Prices, string? Error, DateTimeOffset ExpiresAt);
+internal sealed record MarketResult(MarketPrices? Prices, string? Error, DateTimeOffset ExpiresAt,
+    bool IncludesRegionalDetails = true);
 
 internal sealed class MarketClient : IDisposable
 {
     private readonly HttpClient http;
     private readonly ConcurrentDictionary<MarketKey, MarketResult> cache = new();
     private readonly Action<Exception> reportError;
+    private readonly SemaphoreSlim requestGate = new(1, 1);
+    private readonly TimeSpan requestInterval;
+    private DateTimeOffset lastRequest = DateTimeOffset.MinValue;
     private CancellationTokenSource? active;
     private Task? activeTask;
     private (uint Item, uint Home, uint Current)? selection;
     private long retryAfterTicks;
 
-    public MarketClient(Action<Exception> reportError, HttpMessageHandler? handler = null)
+    public MarketClient(Action<Exception> reportError, HttpMessageHandler? handler = null, TimeSpan? requestInterval = null)
     {
         this.reportError = reportError;
+        this.requestInterval = requestInterval ?? TimeSpan.FromMilliseconds(250);
         http = handler == null ? new HttpClient() : new HttpClient(handler);
         http.Timeout = TimeSpan.FromSeconds(15);
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("MarketBuddy/0.1.0");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("MarketBuddy/0.1.1");
     }
 
-    public MarketResult? Get(uint item, uint world)
+    public MarketResult? Get(uint item, uint world, bool requireRegionalDetails = false)
     {
         return cache.TryGetValue(new MarketKey(item, world), out var result) &&
-               result.ExpiresAt > DateTimeOffset.UtcNow ? result : null;
+               result.ExpiresAt > DateTimeOffset.UtcNow &&
+               (!requireRegionalDetails || result.IncludesRegionalDetails || result.Error != null) ? result : null;
     }
 
     public void Select(uint item, uint home, uint current)
     {
         var next = (item, home, current);
         if (selection == next && (activeTask is { IsCompleted: false } ||
-                                  (Get(item, current) != null && Get(item, home) != null)))
+                                  (Get(item, current, true) != null && Get(item, home) != null)))
             return;
 
         Stop();
@@ -63,9 +70,9 @@ internal sealed class MarketClient : IDisposable
         try
         {
             await Task.Delay(TimeSpan.FromMilliseconds(400), token).ConfigureAwait(false);
-            await FetchAsync(item, current, token).ConfigureAwait(false);
+            await FetchAsync(item, current, true, token).ConfigureAwait(false);
             if (home != current)
-                await FetchAsync(item, home, token).ConfigureAwait(false);
+                await FetchAsync(item, home, false, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -75,21 +82,105 @@ internal sealed class MarketClient : IDisposable
         }
     }
 
-    private async Task FetchAsync(uint item, uint world, CancellationToken token)
+    private async Task FetchAsync(uint item, uint world, bool includeRegionalDetails, CancellationToken token)
     {
-        if (Get(item, world) != null)
+        if (Get(item, world, includeRegionalDetails) != null)
             return;
         var key = new MarketKey(item, world);
-        var retryAt = new DateTimeOffset(Interlocked.Read(ref retryAfterTicks), TimeSpan.Zero);
-        if (retryAt > DateTimeOffset.UtcNow)
-        {
-            Store(key, new MarketResult(null, "Universalis rate limit; retrying later.", retryAt));
-            return;
-        }
         try
         {
-            using var response = await http.GetAsync($"https://universalis.app/api/v2/aggregated/{world}/{item}", token)
+            var json = await GetJsonAsync($"https://universalis.app/api/v2/aggregated/{world}/{item}", token)
                 .ConfigureAwait(false);
+            var prices = MarketData.Parse(json, item, world);
+            var details = new Dictionary<(uint World, bool Hq), (string? Json, string? Error)>();
+            var incomplete = false;
+
+            async Task<Listing?> AddQuantity(Listing? listing)
+            {
+                if (listing == null)
+                    return null;
+                if (listing.WorldId == 0)
+                {
+                    incomplete = true;
+                    return listing with { QuantityError = "world unknown" };
+                }
+                var detailKey = (listing.WorldId, listing.HighQuality);
+                if (!details.TryGetValue(detailKey, out var detail))
+                {
+                    try
+                    {
+                        var quality = listing.HighQuality ? "true" : "false";
+                        var url = $"https://universalis.app/api/v2/{listing.WorldId}/{item}?listings=1&entries=0&hq={quality}&fields=itemID,worldID,lastUploadTime,listings.pricePerUnit,listings.quantity,listings.hq";
+                        detail = (await GetJsonAsync(url, token).ConfigureAwait(false), null);
+                    }
+                    catch (RateLimitException)
+                    {
+                        detail = (null, "rate limited");
+                    }
+                    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !token.IsCancellationRequested)
+                    {
+                        reportError(ex);
+                        detail = (null, "lookup failed");
+                    }
+                    details.Add(detailKey, detail);
+                }
+                if (detail.Error != null)
+                {
+                    incomplete = true;
+                    return listing with { QuantityError = detail.Error };
+                }
+                try
+                {
+                    var enriched = MarketData.WithQuantity(detail.Json!, item, listing);
+                    incomplete |= enriched.Quantity == null;
+                    return enriched;
+                }
+                catch (JsonException ex)
+                {
+                    reportError(ex);
+                    incomplete = true;
+                    return listing with { QuantityError = "invalid data" };
+                }
+            }
+
+            async Task<QualityPrices> Enrich(QualityPrices pair) =>
+                new(await AddQuantity(pair.Nq).ConfigureAwait(false), await AddQuantity(pair.Hq).ConfigureAwait(false));
+
+            var enriched = new MarketPrices(await Enrich(prices.World).ConfigureAwait(false),
+                includeRegionalDetails ? await Enrich(prices.DataCenter).ConfigureAwait(false) : prices.DataCenter,
+                includeRegionalDetails ? await Enrich(prices.Region).ConfigureAwait(false) : prices.Region);
+            Store(key, new MarketResult(enriched, null,
+                DateTimeOffset.UtcNow.Add(incomplete ? TimeSpan.FromSeconds(30) : TimeSpan.FromMinutes(5)),
+                includeRegionalDetails));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (RateLimitException ex)
+        {
+            Store(key, new MarketResult(null, "Universalis rate limit; retrying later.", ex.RetryAt));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
+        {
+            reportError(ex);
+            Store(key, new MarketResult(null, "Universalis unavailable; retrying shortly.", DateTimeOffset.UtcNow.AddSeconds(30)));
+        }
+    }
+
+    private async Task<string> GetJsonAsync(string url, CancellationToken token)
+    {
+        await requestGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var retryAt = new DateTimeOffset(Interlocked.Read(ref retryAfterTicks), TimeSpan.Zero);
+            if (retryAt > DateTimeOffset.UtcNow)
+                throw new RateLimitException(retryAt);
+            var wait = lastRequest + requestInterval - DateTimeOffset.UtcNow;
+            if (wait > TimeSpan.Zero)
+                await Task.Delay(wait, token).ConfigureAwait(false);
+            lastRequest = DateTimeOffset.UtcNow;
+            using var response = await http.GetAsync(url, token).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
                 var now = DateTimeOffset.UtcNow;
@@ -99,23 +190,20 @@ internal sealed class MarketClient : IDisposable
                     retry = now.AddMinutes(1);
                 Interlocked.Exchange(ref retryAfterTicks, retry.UtcTicks);
                 reportError(new HttpRequestException($"Universalis rate limited requests until {retry:u}."));
-                Store(key, new MarketResult(null, "Universalis rate limit; retrying later.", retry));
-                return;
+                throw new RateLimitException(retry);
             }
             response.EnsureSuccessStatusCode();
-            var json = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
-            var prices = MarketData.Parse(json, item, world);
-            Store(key, new MarketResult(prices, null, DateTimeOffset.UtcNow.AddMinutes(5)));
+            return await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        finally
         {
-            throw;
+            requestGate.Release();
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
-        {
-            reportError(ex);
-            Store(key, new MarketResult(null, "Universalis unavailable; retrying shortly.", DateTimeOffset.UtcNow.AddSeconds(30)));
-        }
+    }
+
+    private sealed class RateLimitException(DateTimeOffset retryAt) : Exception
+    {
+        public DateTimeOffset RetryAt { get; } = retryAt;
     }
 
     private void Store(MarketKey key, MarketResult result)

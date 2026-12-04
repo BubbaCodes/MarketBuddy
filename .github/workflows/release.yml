@@ -1,4 +1,4 @@
-name: Release Market Buddy
+name: Release Marketboard Tooltip
 
 on:
   push:
@@ -58,14 +58,26 @@ jobs:
               $repository[0].DalamudApiLevel -ne $manifest.DalamudApiLevel) {
             throw 'repo.json version or API level does not match the packaged plugin.'
           }
+          if ($repository[0].Name -ne $manifest.Name) {
+            throw 'repo.json name does not match the packaged plugin.'
+          }
           if ([string]::IsNullOrWhiteSpace($manifest.IconUrl) -or $manifest.IconUrl -ne $repository[0].IconUrl) {
             throw 'Packaged plugin IconUrl is missing or does not match repo.json.'
           }
+          Add-Type -AssemblyName System.IO.Compression
           Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::Open((Resolve-Path $packagePath), [System.IO.Compression.ZipArchiveMode]::Update)
+          try {
+            $existingNotice = $archive.GetEntry('THIRD_PARTY_NOTICES.md')
+            if ($existingNotice) { $existingNotice.Delete() }
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Resolve-Path '.\THIRD_PARTY_NOTICES.md'), 'THIRD_PARTY_NOTICES.md') | Out-Null
+          } finally {
+            $archive.Dispose()
+          }
           $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $packagePath))
           try {
             $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
-            foreach ($required in @('MarketBuddy.dll', 'MarketBuddy.json', 'MarketBuddy.deps.json')) {
+            foreach ($required in @('MarketBuddy.dll', 'MarketBuddy.json', 'MarketBuddy.deps.json', 'THIRD_PARTY_NOTICES.md')) {
               if ($entries -notcontains $required) { throw "Package is missing $required." }
             }
           } finally {
@@ -78,5 +90,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          gh release create "$env:GITHUB_REF_NAME" .\MarketBuddy.zip --title "Market Buddy $env:GITHUB_REF_NAME" --notes "Early-access release. Prices come from community data and in-game validation is still needed."
+          gh release create "$env:GITHUB_REF_NAME" .\MarketBuddy.zip --title "Marketboard Tooltip $env:GITHUB_REF_NAME" --notes "Early-access release. Prices come from community data and in-game validation is still needed."
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

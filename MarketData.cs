@@ -4,8 +4,10 @@ using System.Text.Json;
 
 namespace MarketBuddy;
 
-internal sealed record Listing(long Price, bool HighQuality, uint WorldId, DateTimeOffset? UpdatedAt);
-internal sealed record MarketPrices(Listing? World, Listing? DataCenter, Listing? Region);
+internal sealed record Listing(long Price, bool HighQuality, uint WorldId, DateTimeOffset? UpdatedAt,
+    int? Quantity = null, string? QuantityError = null);
+internal sealed record QualityPrices(Listing? Nq, Listing? Hq);
+internal sealed record MarketPrices(QualityPrices World, QualityPrices DataCenter, QualityPrices Region);
 
 internal static class MarketData
 {
@@ -49,18 +51,15 @@ internal static class MarketData
         }
 
         return new MarketPrices(
-            Cheapest(result.Value, "world", worldId, timestamps),
-            Cheapest(result.Value, "dc", worldId, timestamps),
-            Cheapest(result.Value, "region", worldId, timestamps));
+            ReadQualities(result.Value, "world", worldId, timestamps),
+            ReadQualities(result.Value, "dc", worldId, timestamps),
+            ReadQualities(result.Value, "region", worldId, timestamps));
     }
 
-    private static Listing? Cheapest(JsonElement item, string scope, uint currentWorld,
-        Dictionary<uint, DateTimeOffset> timestamps)
-    {
-        var nq = ReadListing(item, "nq", scope, currentWorld, timestamps);
-        var hq = ReadListing(item, "hq", scope, currentWorld, timestamps);
-        return nq == null ? hq : hq == null || nq.Price <= hq.Price ? nq : hq;
-    }
+    private static QualityPrices ReadQualities(JsonElement item, string scope, uint currentWorld,
+        Dictionary<uint, DateTimeOffset> timestamps) => new(
+        ReadListing(item, "nq", scope, currentWorld, timestamps),
+        ReadListing(item, "hq", scope, currentWorld, timestamps));
 
     private static Listing? ReadListing(JsonElement item, string quality, string scope, uint currentWorld,
         Dictionary<uint, DateTimeOffset> timestamps)
@@ -88,5 +87,40 @@ internal static class MarketData
             world = id;
         DateTimeOffset? updated = timestamps.TryGetValue(world, out var time) ? time : null;
         return new Listing(value, quality == "hq", world, updated);
+    }
+
+    public static Listing WithQuantity(string json, uint itemId, Listing aggregate)
+    {
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("itemID", out var item) || item.ValueKind != JsonValueKind.Number ||
+            !item.TryGetUInt32(out var id) || id != itemId ||
+            !root.TryGetProperty("worldID", out var world) || world.ValueKind != JsonValueKind.Number ||
+            !world.TryGetUInt32(out var worldId) || worldId != aggregate.WorldId ||
+            !root.TryGetProperty("listings", out var listings) || listings.ValueKind != JsonValueKind.Array)
+            throw new JsonException("Universalis returned invalid listing details.");
+        if (listings.GetArrayLength() == 0)
+            return aggregate with { QuantityError = "listing changed" };
+        var first = listings[0];
+        if (first.ValueKind != JsonValueKind.Object ||
+            !first.TryGetProperty("pricePerUnit", out var price) || price.ValueKind != JsonValueKind.Number ||
+            !price.TryGetInt64(out var priceValue) || priceValue <= 0 ||
+            !first.TryGetProperty("quantity", out var quantity) || quantity.ValueKind != JsonValueKind.Number ||
+            !quantity.TryGetInt32(out var quantityValue) || quantityValue <= 0 ||
+            !first.TryGetProperty("hq", out var hq) ||
+            (hq.ValueKind != JsonValueKind.True && hq.ValueKind != JsonValueKind.False) ||
+            hq.GetBoolean() != aggregate.HighQuality)
+            throw new JsonException("Universalis returned invalid listing details.");
+        if (priceValue != aggregate.Price)
+            return aggregate with { QuantityError = "listing changed" };
+        DateTimeOffset? updated = null;
+        if (root.TryGetProperty("lastUploadTime", out var time) && time.ValueKind == JsonValueKind.Number &&
+            time.TryGetInt64(out var timestamp) && timestamp > 0)
+        {
+            try { updated = DateTimeOffset.FromUnixTimeMilliseconds(timestamp); }
+            catch (ArgumentOutOfRangeException) { throw new JsonException("Universalis returned an invalid upload timestamp."); }
+        }
+        return aggregate with { Quantity = quantityValue, UpdatedAt = updated };
     }
 }
