@@ -1,0 +1,20 @@
+[
+  {
+    "Author": "BubbaCodes",
+    "Name": "Market Buddy",
+    "Description": "See Universalis prices for your home world, current world, data center, and region.",
+    "Punchline": "Compare market prices while viewing an item.",
+    "InternalName": "MarketBuddy",
+    "AssemblyVersion": "0.1.0.0",
+    "IconUrl": "https://raw.githubusercontent.com/BubbaCodes/MarketBuddy/main/icon.png",
+    "RepoUrl": "https://github.com/BubbaCodes/MarketBuddy",
+    "ApplicableVersion": "any",
+    "Tags": ["market", "prices", "tooltips"],
+    "DalamudApiLevel": 15,
+    "IsHide": false,
+    "IsTestingExclusive": false,
+    "DownloadLinkInstall": "https://github.com/BubbaCodes/MarketBuddy/releases/latest/download/MarketBuddy.zip",
+    "DownloadLinkTesting": "https://github.com/BubbaCodes/MarketBuddy/releases/latest/download/MarketBuddy.zip",
+    "DownloadLinkUpdate": "https://github.com/BubbaCodes/MarketBuddy/releases/latest/download/MarketBuddy.zip"
+  }
+]

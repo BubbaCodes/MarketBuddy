@@ -1,0 +1,15 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <Author>BubbaCodes</Author>
+    <Name>Market Buddy</Name>
+    <IconUrl>https://raw.githubusercontent.com/BubbaCodes/MarketBuddy/main/icon.png</IconUrl>
+    <Punchline>Compare market prices while viewing an item.</Punchline>
+    <Description>See Universalis prices for your home world, current world, data center, and region.</Description>
+    <Tags>market;prices;tooltips</Tags>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="MarketBuddy.Tests\**\*.cs" />
+  </ItemGroup>
+</Project>

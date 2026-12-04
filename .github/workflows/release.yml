@@ -1,0 +1,82 @@
+name: Release Market Buddy
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download Dalamud
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile dalamud.zip
+          Expand-Archive -Force dalamud.zip "$env:AppData\XIVLauncher\addon\Hooks\dev"
+
+      - name: Validate release version
+        shell: pwsh
+        run: |
+          $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
+          [xml]$project = Get-Content '.\MarketBuddy.csproj' -Raw
+          if ($tagVersion -ne $project.Project.PropertyGroup.Version) {
+            throw "Release tag version '$tagVersion' does not match the project version."
+          }
+          $repository = @(Get-Content '.\repo.json' -Raw | ConvertFrom-Json)
+          if ($repository.Count -ne 1 -or $repository[0].InternalName -ne 'MarketBuddy') {
+            throw 'repo.json must contain exactly one MarketBuddy entry.'
+          }
+
+      - name: Test
+        run: dotnet test .\MarketBuddy.Tests\MarketBuddy.Tests.csproj --configuration Release
+
+      - name: Build plugin
+        run: dotnet build .\MarketBuddy.csproj --configuration Release
+
+      - name: Validate package
+        shell: pwsh
+        run: |
+          $packageDirectory = '.\bin\Release\MarketBuddy'
+          $manifestPath = Join-Path $packageDirectory 'MarketBuddy.json'
+          $packagePath = Join-Path $packageDirectory 'latest.zip'
+          if (-not (Test-Path $manifestPath) -or -not (Test-Path $packagePath)) {
+            throw 'Dalamud manifest or package was not generated.'
+          }
+          $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+          $repository = @(Get-Content '.\repo.json' -Raw | ConvertFrom-Json)
+          if ($repository[0].AssemblyVersion -ne $manifest.AssemblyVersion -or
+              $repository[0].DalamudApiLevel -ne $manifest.DalamudApiLevel) {
+            throw 'repo.json version or API level does not match the packaged plugin.'
+          }
+          if ([string]::IsNullOrWhiteSpace($manifest.IconUrl) -or $manifest.IconUrl -ne $repository[0].IconUrl) {
+            throw 'Packaged plugin IconUrl is missing or does not match repo.json.'
+          }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $packagePath))
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+            foreach ($required in @('MarketBuddy.dll', 'MarketBuddy.json', 'MarketBuddy.deps.json')) {
+              if ($entries -notcontains $required) { throw "Package is missing $required." }
+            }
+          } finally {
+            $archive.Dispose()
+          }
+          Copy-Item $packagePath '.\MarketBuddy.zip' -Force
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          gh release create "$env:GITHUB_REF_NAME" .\MarketBuddy.zip --title "Market Buddy $env:GITHUB_REF_NAME" --notes "Early-access release. Prices come from community data and in-game validation is still needed."
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
