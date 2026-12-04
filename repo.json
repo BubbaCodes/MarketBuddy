@@ -5,7 +5,7 @@
     "Description": "See Universalis prices for your home world, current world, data center, and region.",
     "Punchline": "Compare market prices while viewing an item.",
     "InternalName": "MarketBuddy",
-    "AssemblyVersion": "0.1.1.0",
+    "AssemblyVersion": "0.1.2.0",
     "IconUrl": "https://raw.githubusercontent.com/BubbaCodes/MarketBuddy/main/icon.png",
     "RepoUrl": "https://github.com/BubbaCodes/MarketBuddy",
     "ApplicableVersion": "any",

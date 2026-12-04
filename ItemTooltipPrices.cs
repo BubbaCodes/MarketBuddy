@@ -73,9 +73,9 @@ internal sealed unsafe class ItemTooltipPrices(Action<string> reportError) : IDi
             node->Type = NodeType.Text;
             node->NodeFlags = NodeFlags.AnchorLeft | NodeFlags.AnchorTop;
             node->X = 16;
-            node->Color = style->AtkResNode.Color;
-            textNode->TextColor = style->TextColor;
-            textNode->EdgeColor = style->EdgeColor;
+            node->Color.RGBA = 0xFFFFFFFF;
+            textNode->TextColor.RGBA = 0xFFFFFFFF;
+            textNode->EdgeColor.RGBA = 0xFF000000;
             textNode->FontSize = 12;
             textNode->LineSpacing = 18;
             textNode->TextFlags = TextFlags.MultiLine | TextFlags.AutoAdjustNodeSize | TextFlags.Edge;

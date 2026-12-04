@@ -32,7 +32,7 @@ internal sealed class MarketClient : IDisposable
         this.requestInterval = requestInterval ?? TimeSpan.FromMilliseconds(250);
         http = handler == null ? new HttpClient() : new HttpClient(handler);
         http.Timeout = TimeSpan.FromSeconds(15);
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("MarketBuddy/0.1.1");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("MarketBuddy/0.1.2");
     }
 
     public MarketResult? Get(uint item, uint world, bool requireRegionalDetails = false)

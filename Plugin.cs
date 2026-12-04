@@ -161,6 +161,8 @@ public sealed class Plugin : IDalamudPlugin
         ImGuiHelpers.ForceNextWindowMainViewport();
         ImGui.SetNextWindowPos(new Vector2(x, y), ImGuiCond.Always);
         ImGui.SetNextWindowBgAlpha(0.94f);
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0.04f, 0.04f, 0.04f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 1f, 1f, 1f));
         var flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove |
                     ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoSavedSettings |
                     ImGuiWindowFlags.NoInputs | ImGuiWindowFlags.NoFocusOnAppearing |
@@ -168,6 +170,7 @@ public sealed class Plugin : IDalamudPlugin
         if (ImGui.Begin("Marketboard Tooltip###MarketBuddyTooltip", flags))
             ImGui.TextUnformatted(text);
         ImGui.End();
+        ImGui.PopStyleColor(2);
     }
 
     private static string Section(string title, MarketResult? result, Func<MarketPrices, QualityPrices> select)
