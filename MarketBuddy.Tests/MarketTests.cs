@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
@@ -32,6 +33,18 @@ public class MarketTests
         "nq":{"minListing":{"world":{"price":100},"dc":{"price":60,"worldId":79},"region":{"price":50,"worldId":408}}},
         "hq":{"minListing":{"world":{"price":90},"dc":{"price":80,"worldId":79},"region":{"price":20,"worldId":77}}},
         "worldUploadTimes":[{"worldId":73,"timestamp":1700000000000},{"worldId":79,"timestamp":1700000100000},{"worldId":77,"timestamp":1700000200000}]}],"failedItems":[]}
+        """;
+    private const string NorthAmericaData = """
+        {"results":[{"itemId":42,
+        "nq":{"minListing":{"region":{"price":60,"worldId":79}}},
+        "hq":{"minListing":{"region":{"price":90,"worldId":73}}},
+        "worldUploadTimes":[{"worldId":79,"timestamp":1700000100000},{"worldId":73,"timestamp":1700000000000}]}]}
+        """;
+    private const string EuropeData = """
+        {"results":[{"itemId":42,
+        "nq":{"minListing":{"region":{"price":50,"worldId":408}}},
+        "hq":{"minListing":{"region":{"price":20,"worldId":77}}},
+        "worldUploadTimes":[{"worldId":408,"timestamp":1700000300000},{"worldId":77,"timestamp":1700000200000}]}]}
         """;
 
     [Fact]
@@ -85,12 +98,23 @@ public class MarketTests
         Assert.Throws<JsonException>(() => MarketData.Parse(json, 42, 73));
 
     [Fact]
-    public async Task FetchesCurrentAndHomeSeparatelyAndReusesCache()
+    public async Task FetchesWorldsAndBothRegionsIndependentlyAndReusesCache()
     {
         var handler = new FakeHandler(request =>
         {
             if (request.RequestUri!.AbsolutePath.Contains("/aggregated/"))
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Data) };
+            {
+                var scope = request.RequestUri.Segments[^2].TrimEnd('/');
+                var data = scope switch
+                {
+                    "North-America" => NorthAmericaData,
+                    "Europe" => EuropeData,
+                    "79" => Data.Replace("\"world\":{\"price\":100}", "\"world\":{\"price\":60}")
+                        .Replace("\"world\":{\"price\":90}", "\"world\":{\"price\":80}"),
+                    _ => Data,
+                };
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(data) };
+            }
             var world = request.RequestUri.Segments[^2].TrimEnd('/');
             var hq = request.RequestUri.Query.Contains("hq=true");
             var price = world switch { "73" => hq ? 90 : 100, "79" => hq ? 80 : 60, "77" => 20, _ => 50 };
@@ -99,19 +123,61 @@ public class MarketTests
         });
         using var client = new MarketClient(ex => throw ex, handler, TimeSpan.Zero);
         client.Select(42, 79, 73);
-        await WaitUntil(() => client.Get(42, 73) != null && client.Get(42, 79) != null);
-        Assert.Equal(73u, client.Get(42, 73)!.Prices!.World.Nq!.WorldId);
-        Assert.Equal(7, client.Get(42, 73)!.Prices!.World.Nq!.Quantity);
-        Assert.Equal(79u, client.Get(42, 79)!.Prices!.World.Nq!.WorldId);
-        Assert.Null(client.Get(42, 79, true));
+        await WaitUntil(() => client.Get(42, 73) != null && client.Get(42, 79) != null &&
+                              client.GetRegion(42, MarketRegion.NorthAmerica) != null &&
+                              client.GetRegion(42, MarketRegion.Europe) != null);
+        Assert.Equal(100, client.Get(42, 73)!.Prices!.Nq!.Price);
+        Assert.Equal(90, client.Get(42, 73)!.Prices!.Hq!.Price);
+        Assert.Equal(7, client.Get(42, 73)!.Prices!.Nq!.Quantity);
+        Assert.Equal(79u, client.Get(42, 79)!.Prices!.Nq!.WorldId);
+        Assert.Equal(60, client.Get(42, 79)!.Prices!.Nq!.Price);
+        var na = client.GetRegion(42, MarketRegion.NorthAmerica)!.Prices!;
+        var eu = client.GetRegion(42, MarketRegion.Europe)!.Prices!;
+        Assert.Equal((60L, 79u, 7), (na.Nq!.Price, na.Nq.WorldId, na.Nq.Quantity));
+        Assert.Equal((90L, 73u, 7), (na.Hq!.Price, na.Hq.WorldId, na.Hq.Quantity));
+        Assert.Equal((50L, 408u, 7), (eu.Nq!.Price, eu.Nq.WorldId, eu.Nq.Quantity));
+        Assert.Equal((20L, 77u, 7), (eu.Hq!.Price, eu.Hq.WorldId, eu.Hq.Quantity));
+        Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1700000000000), eu.Hq.UpdatedAt);
+        Assert.Equal(10, handler.Requests.Count);
         var count = handler.Requests.Count;
         client.Stop();
-        client.Select(42, 79, 73);
+        client.Select(42, 73, 79);
         await Task.Delay(600);
         Assert.Equal(count, handler.Requests.Count);
-        client.Select(42, 73, 79);
-        await WaitUntil(() => client.Get(42, 79, true) != null);
-        Assert.Equal(7, client.Get(42, 79, true)!.Prices!.Region.Hq!.Quantity);
+        client.Select(42, 73, 408);
+        await WaitUntil(() => client.Get(42, 408) != null);
+        Assert.Equal(408u, client.Get(42, 408)!.Prices!.Nq!.WorldId);
+        Assert.Equal(1, handler.Requests.Count(uri => uri!.AbsolutePath.Contains("/aggregated/North-America/")));
+        Assert.Equal(1, handler.Requests.Count(uri => uri!.AbsolutePath.Contains("/aggregated/Europe/")));
+    }
+
+    [Fact]
+    public async Task EuropeFailureDoesNotHideWorldOrNorthAmericanPrices()
+    {
+        var handler = new FakeHandler(request =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath.Contains("/aggregated/Europe/"))
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            if (uri.AbsolutePath.Contains("/aggregated/"))
+            {
+                var json = uri.AbsolutePath.Contains("/aggregated/North-America/") ? NorthAmericaData : Data;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) };
+            }
+            var world = uri.Segments[^2].TrimEnd('/');
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent($$"""{"itemID":42,"worldID":{{world}},"listings":[]}"""),
+            };
+        });
+        var errors = new ConcurrentQueue<Exception>();
+        using var client = new MarketClient(errors.Enqueue, handler, TimeSpan.Zero);
+        client.Select(42, 73, 73);
+        await WaitUntil(() => client.GetRegion(42, MarketRegion.Europe) != null);
+        Assert.Equal(100, client.Get(42, 73)!.Prices!.Nq!.Price);
+        Assert.Equal(60, client.GetRegion(42, MarketRegion.NorthAmerica)!.Prices!.Nq!.Price);
+        Assert.NotNull(client.GetRegion(42, MarketRegion.Europe)!.Error);
+        Assert.Single(errors);
     }
 
     [Fact]
@@ -120,9 +186,9 @@ public class MarketTests
         var handler = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.TooManyRequests));
         using var client = new MarketClient(_ => { }, handler);
         client.Select(42, 73, 73);
-        await WaitUntil(() => client.Get(42, 73) != null);
+        await WaitUntil(() => client.GetRegion(42, MarketRegion.Europe) != null);
         client.Select(43, 73, 73);
-        await WaitUntil(() => client.Get(43, 73) != null);
+        await WaitUntil(() => client.GetRegion(43, MarketRegion.Europe) != null);
         Assert.Single(handler.Requests);
         Assert.Contains("rate limit", client.Get(43, 73)!.Error);
     }
@@ -145,13 +211,13 @@ public class MarketTests
         var errors = new ConcurrentQueue<Exception>();
         using var client = new MarketClient(errors.Enqueue, handler);
         client.Select(42, 73, 73);
-        await WaitUntil(() => client.Get(42, 73) != null);
+        await WaitUntil(() => client.GetRegion(42, MarketRegion.Europe) != null);
         Assert.NotNull(client.Get(42, 73)!.Error);
-        Assert.Single(errors);
+        Assert.Equal(3, errors.Count);
         client.Stop();
         client.Select(42, 73, 73);
         await Task.Delay(600);
-        Assert.Single(handler.Requests);
+        Assert.Equal(3, handler.Requests.Count);
     }
 
     [Fact]
@@ -163,8 +229,8 @@ public class MarketTests
             : new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
         using var client = new MarketClient(errors.Enqueue, handler, TimeSpan.Zero);
         client.Select(42, 73, 73);
-        await WaitUntil(() => client.Get(42, 73) != null);
-        var quote = client.Get(42, 73)!.Prices!.Region.Hq!;
+        await WaitUntil(() => client.GetRegion(42, MarketRegion.Europe) != null);
+        var quote = client.GetRegion(42, MarketRegion.Europe)!.Prices!.Hq!;
         Assert.Equal(20, quote.Price);
         Assert.Null(quote.Quantity);
         Assert.Equal("lookup failed", quote.QuantityError);
@@ -179,11 +245,12 @@ public class MarketTests
             : new HttpResponseMessage(HttpStatusCode.TooManyRequests));
         using var client = new MarketClient(_ => { }, handler, TimeSpan.Zero);
         client.Select(42, 73, 73);
-        await WaitUntil(() => client.Get(42, 73) != null);
+        await WaitUntil(() => client.GetRegion(42, MarketRegion.Europe) != null);
         Assert.Equal(2, handler.Requests.Count);
         var result = client.Get(42, 73)!.Prices!;
-        Assert.Equal(100, result.World.Nq!.Price);
-        Assert.Equal("rate limited", result.Region.Hq!.QuantityError);
+        Assert.Equal(100, result.Nq!.Price);
+        Assert.Equal("rate limited", result.Hq!.QuantityError);
+        Assert.Contains("rate limit", client.GetRegion(42, MarketRegion.Europe)!.Error);
     }
 
     private static async Task WaitUntil(Func<bool> condition)

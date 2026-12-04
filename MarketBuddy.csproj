@@ -1,11 +1,11 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.1.2</Version>
+    <Version>0.1.3</Version>
     <Author>BubbaCodes</Author>
     <Name>Marketboard Tooltip</Name>
     <IconUrl>https://raw.githubusercontent.com/BubbaCodes/MarketBuddy/main/icon.png</IconUrl>
     <Punchline>Compare market prices while viewing an item.</Punchline>
-    <Description>See Universalis prices for your home world, current world, data center, and region.</Description>
+    <Description>See Universalis prices for your home world, current world, North America, and Europe.</Description>
     <Tags>market;prices;tooltips</Tags>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

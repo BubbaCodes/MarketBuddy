@@ -2,10 +2,10 @@
   {
     "Author": "BubbaCodes",
     "Name": "Marketboard Tooltip",
-    "Description": "See Universalis prices for your home world, current world, data center, and region.",
+    "Description": "See Universalis prices for your home world, current world, North America, and Europe.",
     "Punchline": "Compare market prices while viewing an item.",
     "InternalName": "MarketBuddy",
-    "AssemblyVersion": "0.1.2.0",
+    "AssemblyVersion": "0.1.3.0",
     "IconUrl": "https://raw.githubusercontent.com/BubbaCodes/MarketBuddy/main/icon.png",
     "RepoUrl": "https://github.com/BubbaCodes/MarketBuddy",
     "ApplicableVersion": "any",

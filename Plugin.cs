@@ -89,24 +89,16 @@ public sealed class Plugin : IDalamudPlugin
         }
         market.Select(item, home, current);
         var homeResult = market.Get(item, home);
-        var currentResult = market.Get(item, current, true);
-        var dc = player.CurrentWorld.Value.DataCenter;
-        var dcName = dc.IsValid ? dc.Value.Name.ToString() : "Current data center";
-        var region = dc.IsValid ? dc.Value.Region.RowId switch
-        {
-            1 => "Japan",
-            2 => "North America",
-            3 => "Europe",
-            4 => "Oceania",
-            _ => "Current region",
-        } : "Current region";
+        var currentResult = market.Get(item, current);
+        var northAmericaResult = market.GetRegion(item, MarketRegion.NorthAmerica);
+        var europeResult = market.GetRegion(item, MarketRegion.Europe);
         var lines = new[]
         {
             "Marketboard Tooltip | price per item",
-            Section($"Home: {player.HomeWorld.Value.Name}", homeResult, p => p.World),
-            Section($"Current: {player.CurrentWorld.Value.Name}", currentResult, p => p.World),
-            Section($"Data center: {dcName}", currentResult, p => p.DataCenter),
-            Section($"Region: {region}", currentResult, p => p.Region),
+            Section($"Home: {player.HomeWorld.Value.Name}", homeResult),
+            Section($"Current: {player.CurrentWorld.Value.Name}", currentResult),
+            Section("Cheapest: North America", northAmericaResult),
+            Section("Cheapest: Europe", europeResult),
             "Universalis data may be stale.",
         };
         var text = string.Join("\n", lines);
@@ -173,13 +165,13 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.PopStyleColor(2);
     }
 
-    private static string Section(string title, MarketResult? result, Func<MarketPrices, QualityPrices> select)
+    private static string Section(string title, MarketResult? result)
     {
         if (result == null)
             return $"{title}\n  Loading...";
         if (result.Error != null)
             return $"{title}\n  {result.Error}";
-        var prices = select(result.Prices!);
+        var prices = result.Prices!;
         return $"{title}\n  NQ: {Describe(prices.Nq)}\n  HQ: {Describe(prices.Hq)}";
     }
 

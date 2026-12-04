@@ -23,14 +23,14 @@ Enter `/marketbuddy` to toggle the price panel on or off. The existing command i
 
 - **Home**: the cheapest listing on your character's home world.
 - **Current**: the cheapest listing on the world you are currently visiting or playing on.
-- **Data center**: the cheapest listing across the current world's data center.
-- **Region**: the cheapest listing across all data centers in the current world's region.
+- **Cheapest: North America**: the cheapest listing across North American worlds.
+- **Cheapest: Europe**: the cheapest listing across European worlds.
 
 Each location has separate **NQ** and **HQ** lines showing the lowest reported **price per item**, the stack size of one cheapest listing, its world, and when that world's market data was last updated. **Age unknown** means Universalis did not provide an update time. If multiple listings have the same lowest price, the stack shown is one of those listings, not their combined quantity.
 
 The price summary and listing details can update at different times. If the cheapest listing changes between requests, the stack is shown as unknown rather than being attached to the wrong price. Failed or rate-limited stack lookups are also marked as unknown and retried.
 
-If you're traveling, Home remains your home world, while Current, Data center and Region follow your current world. Regional results may be on another data center or a world you cannot currently visit. The plugin does not travel, purchase items, or include purchase tax.
+If you're traveling, Home remains your home world and Current follows the world you're on. Both regional comparisons are shown regardless of your current location. Regional results may be on a world you cannot currently visit. The plugin does not travel, purchase items, or include purchase tax.
 
 ## Data and privacy
 

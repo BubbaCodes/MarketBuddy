@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Net.Http;
 using System.Net;
 using System.Text.Json;
@@ -9,9 +10,9 @@ using System.Threading.Tasks;
 
 namespace MarketBuddy;
 
-internal readonly record struct MarketKey(uint Item, uint World);
-internal sealed record MarketResult(MarketPrices? Prices, string? Error, DateTimeOffset ExpiresAt,
-    bool IncludesRegionalDetails = true);
+internal enum MarketRegion { NorthAmerica, Europe }
+internal readonly record struct MarketKey(uint Item, string Scope);
+internal sealed record MarketResult(QualityPrices? Prices, string? Error, DateTimeOffset ExpiresAt);
 
 internal sealed class MarketClient : IDisposable
 {
@@ -32,21 +33,35 @@ internal sealed class MarketClient : IDisposable
         this.requestInterval = requestInterval ?? TimeSpan.FromMilliseconds(250);
         http = handler == null ? new HttpClient() : new HttpClient(handler);
         http.Timeout = TimeSpan.FromSeconds(15);
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("MarketBuddy/0.1.2");
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("MarketBuddy/0.1.3");
     }
 
-    public MarketResult? Get(uint item, uint world, bool requireRegionalDetails = false)
+    public MarketResult? Get(uint item, uint world) => GetScope(item, WorldScope(world));
+
+    public MarketResult? GetRegion(uint item, MarketRegion region) => GetScope(item, RegionScope(region));
+
+    private MarketResult? GetScope(uint item, string scope)
     {
-        return cache.TryGetValue(new MarketKey(item, world), out var result) &&
-               result.ExpiresAt > DateTimeOffset.UtcNow &&
-               (!requireRegionalDetails || result.IncludesRegionalDetails || result.Error != null) ? result : null;
+        return cache.TryGetValue(new MarketKey(item, scope), out var result) &&
+               result.ExpiresAt > DateTimeOffset.UtcNow ? result : null;
     }
+
+    private static string WorldScope(uint world) => world.ToString(CultureInfo.InvariantCulture);
+
+    private static string RegionScope(MarketRegion region) => region switch
+    {
+        MarketRegion.NorthAmerica => "North-America",
+        MarketRegion.Europe => "Europe",
+        _ => throw new ArgumentOutOfRangeException(nameof(region)),
+    };
 
     public void Select(uint item, uint home, uint current)
     {
         var next = (item, home, current);
         if (selection == next && (activeTask is { IsCompleted: false } ||
-                                  (Get(item, current, true) != null && Get(item, home) != null)))
+                                  (Get(item, current) != null && Get(item, home) != null &&
+                                   GetRegion(item, MarketRegion.NorthAmerica) != null &&
+                                   GetRegion(item, MarketRegion.Europe) != null)))
             return;
 
         Stop();
@@ -70,9 +85,12 @@ internal sealed class MarketClient : IDisposable
         try
         {
             await Task.Delay(TimeSpan.FromMilliseconds(400), token).ConfigureAwait(false);
-            await FetchAsync(item, current, true, token).ConfigureAwait(false);
+            var details = new Dictionary<(uint World, bool Hq), (string? Json, string? Error)>();
+            await FetchAsync(item, WorldScope(current), current, false, details, token).ConfigureAwait(false);
             if (home != current)
-                await FetchAsync(item, home, false, token).ConfigureAwait(false);
+                await FetchAsync(item, WorldScope(home), home, false, details, token).ConfigureAwait(false);
+            await FetchAsync(item, RegionScope(MarketRegion.NorthAmerica), 0, true, details, token).ConfigureAwait(false);
+            await FetchAsync(item, RegionScope(MarketRegion.Europe), 0, true, details, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -82,17 +100,17 @@ internal sealed class MarketClient : IDisposable
         }
     }
 
-    private async Task FetchAsync(uint item, uint world, bool includeRegionalDetails, CancellationToken token)
+    private async Task FetchAsync(uint item, string scope, uint world, bool region,
+        Dictionary<(uint World, bool Hq), (string? Json, string? Error)> details, CancellationToken token)
     {
-        if (Get(item, world, includeRegionalDetails) != null)
+        if (GetScope(item, scope) != null)
             return;
-        var key = new MarketKey(item, world);
+        var key = new MarketKey(item, scope);
         try
         {
-            var json = await GetJsonAsync($"https://universalis.app/api/v2/aggregated/{world}/{item}", token)
+            var json = await GetJsonAsync($"https://universalis.app/api/v2/aggregated/{scope}/{item}", token)
                 .ConfigureAwait(false);
             var prices = MarketData.Parse(json, item, world);
-            var details = new Dictionary<(uint World, bool Hq), (string? Json, string? Error)>();
             var incomplete = false;
 
             async Task<Listing?> AddQuantity(Listing? listing)
@@ -143,15 +161,11 @@ internal sealed class MarketClient : IDisposable
                 }
             }
 
-            async Task<QualityPrices> Enrich(QualityPrices pair) =>
-                new(await AddQuantity(pair.Nq).ConfigureAwait(false), await AddQuantity(pair.Hq).ConfigureAwait(false));
-
-            var enriched = new MarketPrices(await Enrich(prices.World).ConfigureAwait(false),
-                includeRegionalDetails ? await Enrich(prices.DataCenter).ConfigureAwait(false) : prices.DataCenter,
-                includeRegionalDetails ? await Enrich(prices.Region).ConfigureAwait(false) : prices.Region);
+            var selected = region ? prices.Region : prices.World;
+            var enriched = new QualityPrices(await AddQuantity(selected.Nq).ConfigureAwait(false),
+                await AddQuantity(selected.Hq).ConfigureAwait(false));
             Store(key, new MarketResult(enriched, null,
-                DateTimeOffset.UtcNow.Add(incomplete ? TimeSpan.FromSeconds(30) : TimeSpan.FromMinutes(5)),
-                includeRegionalDetails));
+                DateTimeOffset.UtcNow.Add(incomplete ? TimeSpan.FromSeconds(30) : TimeSpan.FromMinutes(5))));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
